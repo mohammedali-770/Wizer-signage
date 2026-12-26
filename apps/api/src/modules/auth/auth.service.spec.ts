@@ -34,7 +34,7 @@ function build() {
       create: jest.fn().mockResolvedValue({ id: 'prt-1' }),
       findUnique: jest.fn().mockResolvedValue(null),
       update: jest.fn().mockResolvedValue({}),
-      updateMany: jest.fn().mockResolvedValue({ count: 0 }),
+      updateMany: jest.fn().mockResolvedValue({ count: 1 }),
     },
     twoFactorChallenge: {
       create: jest.fn().mockResolvedValue({ id: 'chal-1' }),
@@ -105,6 +105,7 @@ function build() {
   };
   const password = {
     verify: jest.fn(),
+    verifyDecoy: jest.fn().mockResolvedValue(false),
     evaluate: jest.fn().mockReturnValue({ valid: true, errors: [] }),
     hash: jest.fn().mockResolvedValue('new-hash'),
   };
@@ -167,6 +168,8 @@ describe('AuthService.login', () => {
     expect(t.prisma.loginEvent.create).toHaveBeenCalledWith(
       expect.objectContaining({ data: expect.objectContaining({ success: false }) }),
     );
+    // The same work as a wrong password, so time does not tell them apart.
+    expect(t.password.verifyDecoy).toHaveBeenCalledWith('x');
   });
 
   /**
@@ -647,6 +650,16 @@ describe('AuthService.forgotPassword', () => {
     });
   });
 
+  it('does not wait for the mail transport before answering', async () => {
+    const { service, mail, users } = build();
+    users.findByEmail.mockResolvedValue(makeUser());
+    mail.send.mockReturnValue(new Promise(() => undefined)); // never settles
+
+    await expect(service.forgotPassword({ email: 'user@acme.test' }, meta)).resolves.toEqual({
+      success: true,
+    });
+  });
+
   it('does not issue a token for a disabled account', async () => {
     const { service, prisma, users } = build();
     users.findByEmail.mockResolvedValue(makeUser({ status: UserStatus.DISABLED }));
@@ -720,12 +733,27 @@ describe('AuthService.resetPassword', () => {
 
     await service.resetPassword({ token: 't', password: 'Str0ng!Passw0rd' }, meta);
 
-    expect(prisma.passwordResetToken.update).toHaveBeenCalledWith(
-      expect.objectContaining({ data: expect.objectContaining({ usedAt: expect.any(Date) }) }),
-    );
-    expect(prisma.passwordResetToken.updateMany).toHaveBeenCalledWith(
-      expect.objectContaining({ where: expect.objectContaining({ usedAt: null }) }),
-    );
+    expect(prisma.passwordResetToken.updateMany).toHaveBeenNthCalledWith(1, {
+      where: { id: 'prt-1', usedAt: null, expiresAt: { gt: expect.any(Date) } },
+      data: { usedAt: expect.any(Date) },
+    });
+    expect(prisma.passwordResetToken.updateMany).toHaveBeenNthCalledWith(2, {
+      where: { userId: 'user-1', usedAt: null },
+      data: { usedAt: expect.any(Date) },
+    });
+  });
+
+  it('changes nothing when another request consumed the same token first', async () => {
+    const { service, prisma, users, sessions } = build();
+    prisma.passwordResetToken.findUnique.mockResolvedValue(validToken());
+    prisma.passwordResetToken.updateMany.mockResolvedValue({ count: 0 });
+    users.findById.mockResolvedValue(makeUser());
+
+    await expect(
+      service.resetPassword({ token: 't', password: 'Str0ng!Passw0rd' }, meta),
+    ).rejects.toThrow(/invalid or has expired/i);
+    expect(users.setPassword).not.toHaveBeenCalled();
+    expect(sessions.revokeAllForUser).not.toHaveBeenCalled();
   });
 
   it('revokes every session on success', async () => {

@@ -101,6 +101,9 @@ export class AuthService {
     const user = await this.users.findByEmail(email);
 
     if (!user || !user.passwordHash) {
+      // Same work as a real check, so response time does not tell an unknown
+      // address from a wrong password.
+      await this.password.verifyDecoy(dto.password);
       await this.recordLogin(email, null, false, 'invalid_credentials', meta);
       throw this.invalidCredentials();
     }
@@ -353,47 +356,63 @@ export class AuthService {
     // Only act for a real, usable account — but always return success so we do
     // not leak which emails exist.
     if (user && user.status !== UserStatus.DISABLED && user.passwordHash) {
-      const rawToken = this.crypto.randomToken(32);
-      await this.prisma.passwordResetToken.create({
-        data: {
-          userId: user.id,
-          tokenHash: this.crypto.sha256(rawToken),
-          expiresAt: new Date(Date.now() + 60 * 60 * 1000), // 1 hour
-        },
-      });
-      const link = `${this.dashboardUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
-      // Swallow transport failures: an SMTP outage must NOT turn this endpoint
-      // into an account-enumeration oracle (a 500 for real accounts vs. 200 for
-      // unknown ones tells an attacker which emails exist). The invitations flow
-      // catches for the same reason. The reset row is already persisted, so the
-      // user can retry once mail recovers.
-      try {
-        await this.mail.send({
-          to: user.email,
-          subject: 'Reset your Wizer Signage password',
-          text:
-            `We received a request to reset your password.\n\n` +
-            `Reset it here (valid for 1 hour):\n${link}\n\n` +
-            `If you did not request this, you can safely ignore this email.`,
-        });
-      } catch (error) {
+      // Deliberately not awaited: issuing the token and handing the message to
+      // SMTP takes visibly longer than the unknown-address path, and waiting for
+      // it here would let response time answer the question this method refuses to.
+      void this.issuePasswordReset(user, meta).catch((error: unknown) => {
         this.logger.error(
-          `Password-reset email delivery failed for user ${user.id}: ${
+          `Password-reset request failed for user ${user.id}: ${
             error instanceof Error ? error.message : 'unknown error'
           }`,
         );
-      }
-      await this.activityLog.log({
-        action: 'auth.password_reset_requested',
-        category: ActivityCategory.SECURITY,
-        actorId: user.id,
-        companyId: user.companyId,
-        ip: meta.ip,
-        userAgent: meta.userAgent,
       });
     }
 
     return { success: true };
+  }
+
+  private async issuePasswordReset(
+    user: { id: string; email: string; companyId: string | null },
+    meta: RequestMeta,
+  ): Promise<void> {
+    const rawToken = this.crypto.randomToken(32);
+    await this.prisma.passwordResetToken.create({
+      data: {
+        userId: user.id,
+        tokenHash: this.crypto.sha256(rawToken),
+        expiresAt: new Date(Date.now() + 60 * 60 * 1000), // 1 hour
+      },
+    });
+    const link = `${this.dashboardUrl}/reset-password?token=${encodeURIComponent(rawToken)}`;
+    // Swallow transport failures: an SMTP outage must NOT turn this endpoint
+    // into an account-enumeration oracle (a 500 for real accounts vs. 200 for
+    // unknown ones tells an attacker which emails exist). The invitations flow
+    // catches for the same reason. The reset row is already persisted, so the
+    // user can retry once mail recovers.
+    try {
+      await this.mail.send({
+        to: user.email,
+        subject: 'Reset your Wizer Signage password',
+        text:
+          `We received a request to reset your password.\n\n` +
+          `Reset it here (valid for 1 hour):\n${link}\n\n` +
+          `If you did not request this, you can safely ignore this email.`,
+      });
+    } catch (error) {
+      this.logger.error(
+        `Password-reset email delivery failed for user ${user.id}: ${
+          error instanceof Error ? error.message : 'unknown error'
+        }`,
+      );
+    }
+    await this.activityLog.log({
+      action: 'auth.password_reset_requested',
+      category: ActivityCategory.SECURITY,
+      actorId: user.id,
+      companyId: user.companyId,
+      ip: meta.ip,
+      userAgent: meta.userAgent,
+    });
   }
 
   async resetPassword(dto: ResetPasswordDto, meta: RequestMeta): Promise<{ success: true }> {
@@ -410,11 +429,16 @@ export class AuthService {
 
     await this.validateNewPassword(dto.password, user.id);
     const passwordHash = await this.password.hash(dto.password);
-    await this.users.setPassword(user.id, passwordHash);
-    await this.prisma.passwordResetToken.update({
-      where: { id: record.id },
+    // Consume the token before it does anything, and conditionally: two requests
+    // racing with the same link both pass the read above, but only one wins here.
+    const consumed = await this.prisma.passwordResetToken.updateMany({
+      where: { id: record.id, usedAt: null, expiresAt: { gt: new Date() } },
       data: { usedAt: new Date() },
     });
+    if (consumed.count !== 1) {
+      throw new BadRequestException('This reset link is invalid or has expired.');
+    }
+    await this.users.setPassword(user.id, passwordHash);
     // Invalidate any other outstanding reset tokens for this user.
     await this.prisma.passwordResetToken.updateMany({
       where: { userId: user.id, usedAt: null },

@@ -14,7 +14,7 @@ and, where relevant, to specific locations.
 | -------------------- | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
 | **Super Admin**      | Platform (all tenants)  | Operates the platform: provisioning, support, billing oversight, ApkVersion management, cross-tenant access. **2FA required.** |
 | **Company Admin**    | One company             | Full control of their company: users, locations, screens, content, schedules, billing.                                         |
-| **Location Manager** | Assigned location(s)    | Manages screens, content scheduling, and commands for their location(s) only.                                                  |
+| **Location Manager** | Assigned location(s)    | Manages screens, content scheduling, and commands. See the note on assigned locations below.                                   |
 | **Content Manager**  | One company (content)   | Uploads/organizes content, builds playlists/schedules; no user or billing administration.                                      |
 | **Viewer**           | One company (read-only) | Read-only dashboards, reports, and status; cannot make changes.                                                                |
 
@@ -35,6 +35,11 @@ Legend: ✅ allowed · 🔸 limited / own-scope only · ❌ denied.
 | Trigger emergency broadcast       |     ✅      |      ✅       |  🔸 (assigned)   |       ❌        |   ❌   |
 | View reports / proof-of-play      |     ✅      |      ✅       |  🔸 (assigned)   |       ✅        |   ✅   |
 | View audit / login logs           |     ✅      |      ✅       |        ❌        |       ❌        |   ❌   |
+
+**Assigned locations are not yet enforced everywhere.** 🔸 (assigned) is the intended scope of
+a Location Manager. Today only emergency broadcasts check the assignment (`UserLocation`); for
+every other row the role guard applies and a Location Manager can act on any location **of
+their own company**. The tenant boundary is not affected.
 
 Permissions are enforced server-side by role/permission guards in the API; the dashboard
 hides unavailable actions but the API is the source of truth. Roles always combine with
@@ -164,15 +169,22 @@ rather than by waiting for the intermediate package to re-release. Each entry is
 range-scoped (`"pkg@<fixed": "^fixed"`) so it applies only to the vulnerable range and
 lapses on its own once the dependency catches up.
 
-| Advisory                                              | Override  | Notes                                                                                        |
-| ----------------------------------------------------- | --------- | -------------------------------------------------------------------------------------------- |
-| `file-type` ASF loop + ZIP bomb                       | `^21.3.4` | `@nestjs/common` loads it via a dynamic `import()`, so an ESM-only v21 is fine               |
-| `uuid` v3/v5/v6 bounds check                          | `^11.1.1` | Last line still shipping a CJS build — `exceljs` does `require('uuid')`; v14 is ESM-only     |
-| `js-yaml` flow-collection DoS                         | `^5.2.3`  | Reached via `@nestjs/swagger` 11; the separate 4.x entry does not cover the 5.x range        |
-| `qs` array-limit bypass + isBuffer DoS                | `^6.16.0` | **Active.** Express 5, `body-parser` 2.x and `superagent` all resolve through it — see below |
-| `multer` DoS trio (field names, FD leak, array index) | `^2.3.0`  | Pinned above `@nestjs/platform-express`, which still requests 2.2.0                          |
-| `sharp` libheif vulnerabilities                       | `^0.35.4` | Transitive via `next`; moves with it rather than independently                               |
-| `body-parser` limit bypass                            | `^1.20.6` | Dormant — Express 5 uses body-parser 2.x; kept in case a 1.x dependent reappears             |
+| Advisory                                                                   | Override           | Notes                                                                                        |
+| -------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------------------------------------- |
+| `file-type` ASF loop + ZIP bomb                                            | `^21.3.4`          | `@nestjs/common` loads it via a dynamic `import()`, so an ESM-only v21 is fine               |
+| `uuid` v3/v5/v6 bounds check                                               | `^11.1.1`          | Last line still shipping a CJS build — `exceljs` does `require('uuid')`; v14 is ESM-only     |
+| `js-yaml` flow-collection, merge-key and `!!omap` DoS                      | `^5.4.1`           | Reached via `@nestjs/swagger` 11; the separate 4.x entry does not cover the 5.x range        |
+| `qs` array-limit bypass + isBuffer DoS                                     | `^6.16.1`          | **Active.** Express 5, `body-parser` 2.x and `superagent` all resolve through it — see below |
+| `multer` DoS trio (field names, FD leak, array index)                      | `^2.5.0`           | Pinned above `@nestjs/platform-express`, which still requests 2.2.0                          |
+| `sharp` libheif vulnerabilities                                            | `^0.35.5`          | Transitive via `next`; moves with it rather than independently                               |
+| `body-parser` limit bypass                                                 | `^1.20.6`          | Dormant — Express 5 uses body-parser 2.x; kept in case a 1.x dependent reappears             |
+| `body-parser` 2.x limit handling                                           | `^2.4.0`           | Active: Express 5                                                                            |
+| `proxy-addr` client address spoofing (critical)                            | `^2.0.8`           | Active: Express resolves `req.ip` through it, which rate limits and lockout records use      |
+| `source-map-js` DoS                                                        | `^1.2.2`           | Reached via `postcss`                                                                        |
+| `unzipper` path handling                                                   | `^0.12.5`          | Reached via `exceljs`                                                                        |
+| `ws` DoS                                                                   | `^8.23.0`          | Also a direct dependency of the API                                                          |
+| `semver` 7.x range ReDoS                                                   | `^7.8.6`           | Reached via `jsonwebtoken`                                                                   |
+| `handlebars`, `cross-spawn`, `fast-uri`, `browserslist`, `js-yaml` 3.x/4.x | see `package.json` | Build and test tooling only, never shipped                                                   |
 
 Dormant entries are deliberately left in place. They cost nothing, and removing one would
 silently drop the protection if some future dependency pulls the old major back in.

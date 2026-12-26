@@ -1,3 +1,5 @@
+import { randomBytes } from 'node:crypto';
+
 import { Injectable } from '@nestjs/common';
 import { hash, verify } from '@node-rs/argon2';
 import { passwordMeetsPolicy, PASSWORD_POLICY } from '@wizer/shared';
@@ -37,6 +39,18 @@ export class PasswordService {
       // Malformed hash or verification error -> treat as non-match.
       return false;
     }
+  }
+
+  private decoyHash?: Promise<string>;
+
+  /**
+   * Spend what a real verification costs, for a sign-in whose address has no
+   * account. Always false; the result is not the point, the time is.
+   */
+  async verifyDecoy(plain: string): Promise<false> {
+    this.decoyHash ??= this.hash(randomBytes(24).toString('base64'));
+    await this.verify(await this.decoyHash, plain);
+    return false;
   }
 
   /** Evaluate the password against the full policy, returning human errors. */
