@@ -79,7 +79,10 @@ WORKDIR /app
 # at runtime to start and connect; node:26-alpine does not ship it. Install it
 # as root before dropping to the unprivileged user, otherwise `prisma migrate
 # deploy` / the client fail with "failed to detect the libssl/openssl version".
-RUN apk add --no-cache openssl
+# busybox (and its ssl_client) comes with the base image and nothing else here
+# refreshes it, so pull the fixed version forward (CVE-2026-124747).
+RUN apk --no-cache upgrade busybox busybox-binsh ssl_client \
+ && apk add --no-cache openssl
 
 # The runtime launches compiled JavaScript directly and uses Prisma's bundled
 # executable, so npm/npx are unnecessary in production. Remove the package

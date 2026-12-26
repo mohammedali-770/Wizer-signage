@@ -90,7 +90,10 @@ ENV HOSTNAME=0.0.0.0
 # which is exactly this case: CVE-2026-14456 was fixed in 3.5.8-r0 while the
 # base still shipped 3.5.7-r0. The API image never saw it because its
 # `apk add --no-cache openssl` pulls the same packages forward as dependencies.
-RUN apk --no-cache upgrade libcrypto3 libssl3
+#
+# busybox (and its ssl_client) comes with the base image and nothing else here
+# refreshes it, so pull the fixed version forward (CVE-2026-124747).
+RUN apk --no-cache upgrade libcrypto3 libssl3 busybox busybox-binsh ssl_client
 
 RUN rm -rf /usr/local/lib/node_modules/npm \
   && rm -f /usr/local/bin/npm /usr/local/bin/npx

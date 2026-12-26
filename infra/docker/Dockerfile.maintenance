@@ -72,7 +72,10 @@ WORKDIR /app
 # service, together. maintenance-runtime.spec.ts pins this to CI's server major
 # and production-preflight.sh pins the host client to this image, so a partial
 # move fails loudly rather than silently producing unrestorable backups.
-RUN apk add --no-cache openssl su-exec bash postgresql17-client tzdata rclone
+# busybox (and its ssl_client) comes with the base image and nothing else here
+# refreshes it, so pull the fixed version forward (CVE-2026-124747).
+RUN apk --no-cache upgrade busybox busybox-binsh ssl_client \
+ && apk add --no-cache openssl su-exec bash postgresql17-client tzdata rclone
 
 # Maintenance runs compiled JavaScript and checked-in shell tools directly.
 # npm/npx are build-only tooling and are not needed in the deployed worker.

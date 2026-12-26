@@ -46,5 +46,14 @@ describe('PasswordService', () => {
     it('returns false for a malformed hash instead of throwing', async () => {
       expect(await service.verify('not-a-hash', 'whatever')).toBe(false);
     });
+
+    it('does a real verification for an account that does not exist, and never accepts it', async () => {
+      const verify = jest.spyOn(service, 'verify');
+      expect(await service.verifyDecoy('Zx9$mKvq2026!')).toBe(false);
+      expect(await service.verifyDecoy('')).toBe(false);
+      expect(verify).toHaveBeenCalledTimes(2);
+      expect(verify.mock.calls[0]?.[0]).toMatch(/^\$argon2/);
+      expect(verify.mock.calls[0]?.[0]).toBe(verify.mock.calls[1]?.[0]);
+    });
   });
 });
